@@ -4,7 +4,7 @@ Narrato turns written scripts in **Hindi, English, or Hinglish** into natural-so
 
 ![Narrato preview](docs/preview-desktop.png)
 
-> **Live demo:** _add your production URL here (Vercel → Project → Settings → Domains)_
+> **Live demo:** [narrato-two.vercel.app](https://narrato-two.vercel.app/)
 
 ---
 
