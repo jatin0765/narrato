@@ -3,8 +3,8 @@
 // Full-screen 3D background: a liquid "voice orb" that breathes when idle,
 // swirls while audio is being generated, and reacts to the playing audio.
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { EffectComposer, Bloom, Vignette } from "@react-three/postprocessing";
-import { useMemo, useRef } from "react";
+import { EffectComposer, Bloom, Vignette, SMAA } from "@react-three/postprocessing";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { bus, readLevels } from "@/lib/audioBus";
 
@@ -49,24 +49,54 @@ void main(){
 }`;
 
 const frag = /* glsl */ `
-uniform vec3 uA; uniform vec3 uB; uniform vec3 uC; uniform float uAmp;
+uniform vec3 uA; uniform vec3 uB; uniform vec3 uC; uniform float uAmp; uniform float uHover;
 varying float vDisp; varying vec3 vNormal; varying vec3 vView;
 void main(){
   float fres = pow(1.0 - max(dot(vNormal, vView), 0.0), 2.4);
   vec3 col = mix(uA, uB, smoothstep(-0.15, 0.3, vDisp));
   col = mix(col, uC, fres * 0.9);
-  col += fres * (0.18 + uAmp * 1.1);
+  col += fres * (0.18 + uAmp * 1.1 + uHover * 0.45);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
+// ── Mouse tracking ───────────────────────────────────────────────
+// The 3D canvas sits *behind* the page, so it never receives mouse events
+// itself. We track the pointer on the whole window instead.
+const ptr = { x: 0, y: 0, inside: false };
+const reduceMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+/** Frame-rate independent smoothing. */
+const damp = (a: number, b: number, speed: number, dt: number) => a + (b - a) * (1 - Math.exp(-speed * dt));
+
+function usePointer() {
+  useEffect(() => {
+    const move = (e: PointerEvent) => {
+      ptr.x = (e.clientX / window.innerWidth) * 2 - 1;
+      ptr.y = -(e.clientY / window.innerHeight) * 2 + 1;
+      ptr.inside = true;
+    };
+    const leave = () => (ptr.inside = false);
+    window.addEventListener("pointermove", move, { passive: true });
+    document.documentElement.addEventListener("pointerleave", leave);
+    window.addEventListener("blur", leave);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      document.documentElement.removeEventListener("pointerleave", leave);
+      window.removeEventListener("blur", leave);
+    };
+  }, []);
+}
+
 function Orb() {
+  const tilt = useRef<THREE.Group>(null);
   const mesh = useRef<THREE.Mesh>(null);
-  const smooth = useRef({ amp: 0, bass: 0 });
+  const smooth = useRef({ amp: 0, bass: 0, hover: 0, tx: 0, ty: 0 });
+  const world = useMemo(() => new THREE.Vector3(), []);
   const uniforms = useMemo(
     () => ({
       uTime: { value: 0 },
       uAmp: { value: 0 },
       uBass: { value: 0 },
+      uHover: { value: 0 },
       uA: { value: new THREE.Color("#061a2e") },
       uB: { value: new THREE.Color("#19e3c1") },
       uC: { value: new THREE.Color("#ff6b4a") },
@@ -75,39 +105,76 @@ function Orb() {
   );
 
   useFrame((state, dt) => {
+    if (!mesh.current || !tilt.current) return;
+    const s = smooth.current;
     const lv = readLevels();
     const gen = bus.generating ? 0.35 + Math.sin(state.clock.elapsedTime * 6) * 0.1 : 0;
-    const s = smooth.current;
-    s.amp += (Math.max(lv.level * 1.8, gen) - s.amp) * Math.min(1, dt * 8);
-    s.bass += (lv.bass - s.bass) * Math.min(1, dt * 10);
-    uniforms.uTime.value += dt * (1 + s.amp * 3);
-    uniforms.uAmp.value = s.amp;
+
+    // How close is the mouse to the orb on screen? (0 = far, 1 = right on it)
+    mesh.current.getWorldPosition(world).project(state.camera);
+    const aspect = state.size.width / state.size.height;
+    const dx = (ptr.x - world.x) * aspect;
+    const dy = ptr.y - world.y;
+    const near = ptr.inside && !reduceMotion() ? THREE.MathUtils.smoothstep(1 - Math.hypot(dx, dy) / 0.9, 0, 1) : 0;
+
+    s.amp = damp(s.amp, Math.max(lv.level * 1.8, gen), 8, dt);
+    s.bass = damp(s.bass, lv.bass, 10, dt);
+    s.hover = damp(s.hover, near, 4, dt);
+    // Lean gently toward the cursor, settle back when it leaves.
+    s.tx = damp(s.tx, ptr.inside ? -dy * 0.35 : 0, 3, dt);
+    s.ty = damp(s.ty, ptr.inside ? dx * 0.35 : 0, 3, dt);
+
+    const energy = s.amp + s.hover * 0.22;
+    uniforms.uTime.value += dt * (1 + energy * 3);
+    uniforms.uAmp.value = energy;
     uniforms.uBass.value = s.bass;
-    if (mesh.current) {
-      mesh.current.rotation.y += dt * (0.08 + s.amp * 0.6);
-      mesh.current.rotation.x += dt * 0.03;
-      const k = 1 + s.bass * 0.18;
-      mesh.current.scale.setScalar(k);
-    }
+    uniforms.uHover.value = s.hover;
+
+    tilt.current.rotation.set(s.tx, s.ty, 0);
+    mesh.current.rotation.y += dt * (0.08 + s.amp * 0.6);
+    mesh.current.rotation.x += dt * 0.03;
+    mesh.current.scale.setScalar(1 + s.bass * 0.18 + s.hover * 0.06);
   });
 
   return (
-    <mesh ref={mesh}>
-      <icosahedronGeometry args={[1.15, 48]} />
-      <shaderMaterial vertexShader={vert} fragmentShader={frag} uniforms={uniforms} />
-    </mesh>
+    <group ref={tilt}>
+      <mesh ref={mesh}>
+        <icosahedronGeometry args={[1.15, 48]} />
+        <shaderMaterial vertexShader={vert} fragmentShader={frag} uniforms={uniforms} />
+      </mesh>
+    </group>
   );
 }
 
-function Particles({ count = 1600 }) {
+/** Soft round dot, so stars stay smooth instead of shimmering square pixels. */
+function useDotTexture() {
+  return useMemo(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d")!;
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,255,255,1)");
+    grad.addColorStop(0.35, "rgba(255,255,255,0.6)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }, []);
+}
+
+function Particles({ count = 1400 }) {
   const pts = useRef<THREE.Points>(null);
+  const dot = useDotTexture();
+  // Stars live in a flat, wide disc *behind* the orb and only spin in the screen
+  // plane, so none of them ever flies past the camera or in and out of the fog.
   const positions = useMemo(() => {
     const a = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      const r = 2.6 + Math.random() * 5;
+      const r = Math.sqrt(Math.random()) * 18;
       const th = Math.random() * Math.PI * 2;
-      const ph = Math.acos(2 * Math.random() - 1);
-      a.set([r * Math.sin(ph) * Math.cos(th), r * Math.sin(ph) * Math.sin(th), r * Math.cos(ph)], i * 3);
+      a.set([Math.cos(th) * r, Math.sin(th) * r, -2 - Math.random() * 10], i * 3);
     }
     return a;
   }, [count]);
@@ -115,8 +182,7 @@ function Particles({ count = 1600 }) {
   useFrame((_, dt) => {
     if (!pts.current) return;
     const lv = readLevels().treble;
-    pts.current.rotation.y -= dt * (0.02 + lv * 0.4);
-    pts.current.rotation.z += dt * 0.01;
+    pts.current.rotation.z += dt * (0.008 + lv * 0.12);
   });
 
   return (
@@ -124,7 +190,16 @@ function Particles({ count = 1600 }) {
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[positions, 3]} />
       </bufferGeometry>
-      <pointsMaterial size={0.022} color="#9ff5e6" transparent opacity={0.7} sizeAttenuation depthWrite={false} />
+      <pointsMaterial
+        map={dot}
+        size={0.09}
+        color="#bff7ee"
+        transparent
+        opacity={0.5}
+        sizeAttenuation
+        depthWrite={false}
+        fog={false}
+      />
     </points>
   );
 }
@@ -135,28 +210,31 @@ function Rings() {
     if (!g.current) return;
     const lv = readLevels().mid;
     g.current.children.forEach((c, i) => {
-      c.rotation.z += dt * (0.1 + i * 0.05) * (i % 2 ? -1 : 1);
-      c.rotation.x = Math.PI / 2.4 + Math.sin(state.clock.elapsedTime * 0.3 + i) * 0.1;
-      c.scale.setScalar(1 + lv * 0.25 * (i + 1));
+      c.rotation.z += dt * (0.08 + i * 0.04) * (i % 2 ? -1 : 1);
+      c.rotation.x = Math.PI / 2.4 + Math.sin(state.clock.elapsedTime * 0.3 + i) * 0.08;
+      c.scale.setScalar(damp(c.scale.x, 1 + lv * 0.25 * (i + 1), 6, dt));
     });
   });
   return (
     <group ref={g}>
       {[2.0, 2.35, 2.75].map((r, i) => (
         <mesh key={r}>
-          <torusGeometry args={[r, 0.004 + i * 0.002, 8, 200]} />
-          <meshBasicMaterial color={i === 1 ? "#ff6b4a" : "#19e3c1"} transparent opacity={0.55 - i * 0.12} />
+          {/* Thicker tubes + MSAA below = steady lines instead of flickering hairlines */}
+          <torusGeometry args={[r, 0.012 + i * 0.002, 12, 256]} />
+          <meshBasicMaterial color={i === 1 ? "#ff6b4a" : "#19e3c1"} transparent opacity={0.42 - i * 0.09} depthWrite={false} fog={false} />
         </mesh>
       ))}
     </group>
   );
 }
 
+/** Gentle camera parallax that follows the mouse anywhere on the page. */
 function Rig() {
-  const { camera, pointer } = useThree();
+  const { camera } = useThree();
   useFrame((_, dt) => {
-    camera.position.x += (pointer.x * 0.8 - camera.position.x) * Math.min(1, dt * 2);
-    camera.position.y += (pointer.y * 0.5 - camera.position.y) * Math.min(1, dt * 2);
+    const on = ptr.inside && !reduceMotion();
+    camera.position.x = damp(camera.position.x, on ? ptr.x * 0.5 : 0, 2.5, dt);
+    camera.position.y = damp(camera.position.y, on ? ptr.y * 0.3 : 0, 2.5, dt);
     camera.lookAt(0, 0, 0);
   });
   return null;
@@ -175,6 +253,7 @@ function Stage() {
 }
 
 export default function Scene() {
+  usePointer();
   return (
     <Canvas
       className="scene"
@@ -183,13 +262,17 @@ export default function Scene() {
       gl={{ antialias: true, powerPreference: "high-performance" }}
     >
       <color attach="background" args={["#05070d"]} />
-      <fog attach="fog" args={["#05070d", 6, 14]} />
+      <fog attach="fog" args={["#05070d", 7, 16]} />
       <Stage />
       <Particles />
       <Rig />
-      <EffectComposer>
-        <Bloom intensity={0.55} luminanceThreshold={0.5} luminanceSmoothing={0.25} mipmapBlur />
+      {/* multisampling={0}: MSAA render targets caused random fully-black frames
+          (the "flicker"). SMAA smooths edges instead, without that bug. */}
+      <EffectComposer multisampling={0}>
+        {/* Threshold above the stars' brightness so only the orb glows */}
+        <Bloom intensity={0.55} luminanceThreshold={0.62} luminanceSmoothing={0.2} mipmapBlur />
         <Vignette eskil={false} offset={0.2} darkness={0.75} />
+        <SMAA />
       </EffectComposer>
     </Canvas>
   );
