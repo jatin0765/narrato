@@ -1,240 +1,302 @@
-# Narrato — AI Voice Studio (Build Kit)
+# Narrato — AI Voice Studio
 
-Script daalo (Hindi, English ya Hinglish), voice chuno, aur ek natural, insaan jaisa voiceover MP3 ya WAV mein download karo. Narrato sirf text padhta nahi hai: comma pe saans leta hai, sawaal pe tone uthata hai, paragraph pe rukta hai, aur jahan tum kaho wahan dramatic pause deta hai. Background mein ek 3D "voice orb" hai jo awaaz ke saath react karta hai.
+Narrato turns written scripts in **Hindi, English, or Hinglish** into natural-sounding AI voiceovers that you can preview and download as studio-quality MP3 or WAV files. The site has a real-time 3D Earth scene in the background that reacts to the voice as it plays.
 
-```
-┌──────────────── Browser (Next.js + React Three Fiber) ────────────────┐
-│ Script ─► plan pauses (sentences, paragraphs, [pause 2s]) ─► parts    │
-│     │                                                                 │
-│     │  POST /api/tts  (one part at a time, with progress)             │
-│     ▼                                                                 │
-│ MASTERING: decode 48 kHz ─► trim silence ─► exact pauses ─► fades     │
-│            ─► loudness normalise ─► MP3 192 kbps / WAV 48 kHz         │
-│ Player + Download          3D orb ◄── Web Audio analyser              │
-└──────────────────────────────────┬────────────────────────────────────┘
-                                   │  (API keys live ONLY here)
-┌──────────────── Server (Next.js API route on Vercel) ─────────────────┐
-│ validate ─► access code ─► rate limit ─► Sarvam / ElevenLabs          │
-└───────────────────────────────────────────────────────────────────────┘
-```
+![Narrato preview](docs/preview-desktop.png)
+
+> **Live demo:** _add your production URL here (Vercel → Project → Settings → Domains)_
 
 ---
 
-## 1. Narrato natural kaise bolta hai
+## Table of contents
 
-Zyaadatar TTS tools poori script ek hi lay mein padh dete hain. Narrato isse teen layers mein theek karta hai:
-
-**1. Model ko poore sentences milte hain.** Text kabhi bhi sentence ke beech se nahi toota jaata. Isliye voice model comma pe saans, `?` pe uthti tone, `!` pe energy aur `।` / `.` pe girti tone khud sahi se laata hai.
-
-**2. Pauses planned hain, random nahi.** Har API response ke aage-peeche alag-alag lambai ki silence hoti hai, jisse rhythm toot jaata hai. Narrato woh silence hata deta hai aur apne exact pauses daalta hai:
-
-| Script mein | Natural | Tight | Relaxed |
-|---|---|---|---|
-| Sentence group ke beech | 0.32 s | 0.18 s | 0.5 s |
-| Khaali line (naya paragraph) | 0.8 s | 0.5 s | 1.2 s |
-| `[pause]` ya `[ruko]` | 1.0 s | 0.7 s | 1.4 s |
-| `[pause 2s]` / `[pause 500ms]` | exact (max 5 s) | exact | exact |
-
-**3. Delivery style.** Teen presets hain, jo har engine ki apni setting se jude hain:
-
-| Delivery | Sarvam `temperature` | ElevenLabs `stability` / `style` | Kab use karein |
-|---|---|---|---|
-| Calm | 0.35 | 0.70 / 0.00 | Documentary, e-learning |
-| Natural | 0.60 (default) | 0.45 / 0.20 | Kahani, explainer |
-| Expressive | 0.85 | 0.28 / 0.45 | YouTube, ads, hype |
-
-Upar ki values pehli koshish hain, final nahi. Sarvam ke docs ke mutabik temperature jitna zyada hoga, awaaz utni expressive hogi, par bahut zyada pe artifacts aa sakte hain. Asli awaaz sun ke `lib/providers.ts` mein inhe tune karo.
-
-**Saath mein mastering:** har join pe 6 ms ka fade (taaki click na aaye), aur poore track ki loudness ek jaisi kar di jaati hai (peak ≈ -1 dBFS).
-
-### Script likhne ke tips (UI mein bhi dikhte hain)
-- **Comma ( , )** chhoti saans hai, aur **full stop / ।** sentence khatam karta hai.
-- **Khaali line** chhodne se naya paragraph aur lamba pause milta hai.
-- **[pause]** dramatic pause deta hai. Exact lambai ke liye **[pause 2s]** likho.
-- **...** ya **—** se hichkichahat ya sochne wala beat aata hai.
-- **Hinglish:** Hindi words Devanagari mein likho, English words English mein (`आपका order confirm हो गया`).
+1. [Features](#features)
+2. [Tech stack](#tech-stack)
+3. [How it works](#how-it-works)
+4. [Natural delivery](#natural-delivery)
+5. [Voice engines](#voice-engines)
+6. [Getting started](#getting-started)
+7. [Environment variables](#environment-variables)
+8. [Deployment](#deployment)
+9. [Usage limits and costs](#usage-limits-and-costs)
+10. [Security](#security)
+11. [Project structure](#project-structure)
+12. [Testing and evaluation](#testing-and-evaluation)
+13. [Known limitations](#known-limitations)
+14. [Roadmap](#roadmap)
+15. [Credits](#credits)
 
 ---
 
-## 2. Features
+## Features
 
-| Feature | Detail |
+| Area | What it does |
 |---|---|
-| Hindi, English aur Hinglish | Devanagari dikhe to `hi-IN` model use hota hai, jo mixed English words bhi padh leta hai. Manual override bhi hai. |
-| Male aur female voices | ElevenLabs account ki saari voices sample button ke saath, aur Sarvam ki 8 chuni hui voices. |
-| Natural delivery | Planned pauses, `[pause]` tags, Calm/Natural/Expressive aur Tight/Natural/Relaxed presets. |
-| Lambi script | Max 12,000 characters (lagbhag 14 minute). Sentence pe todi jaati hai aur ek seamless file mein judti hai. |
-| Studio export | MP3 192 kbps ya WAV 48 kHz lossless, dono engines ke liye. |
-| 3D UI | Asli jaisi Earth (din, raat ki city lights, baadal, atmosphere) aur ghoomta Chaand. Generate aur playback pe atmosphere chamakti hai, aur mouse pe Earth jhukti hai. |
-| Free rakhne ke liye limits | Har visitor ki daily character limit, har engine ka site-wide daily budget, aur tumhare liye owner code. |
-| Safe live link | Keys sirf server pe rehti hain. Optional access code aur rate limit hai. |
-| Chhoti suvidhayein | Draft auto-save, `+ Pause` button, Ctrl+Enter, sample scripts, session takes, cancel. |
+| **Multilingual input** | Hindi, English, and Hinglish (code-mixed) scripts in a single editor, with automatic script detection. |
+| **Natural delivery** | Sentence-aware chunking, planned pauses, `[pause]` tags, and three delivery styles (Calm, Natural, Expressive). |
+| **Account voices** | Loads every voice in the connected ElevenLabs account, grouped by gender, with one-click audio samples. |
+| **Long scripts** | Up to 12,000 characters (about 14 minutes of audio), split at sentence boundaries and stitched into one seamless file. |
+| **Studio export** | Silence trimming, click-free joins, loudness normalisation, and export as 192 kbps MP3 or lossless 48 kHz WAV. |
+| **3D scene** | A realistic Earth (day side, city lights at night, moving clouds, atmospheric glow) with an orbiting Moon. It reacts to playback and to the mouse. |
+| **Usage limits** | Per-visitor daily character limits, a site-wide daily budget per engine, and an owner code that bypasses limits. |
+| **Secure by design** | API keys stay on the server. Optional site-wide access code. Rate limiting and input validation on every request. |
 
 ---
 
-## 3. Engines: kaun sa dikhega
+## Tech stack
 
-**Site pe sirf wahi engine dikhta hai jiski API key Vercel mein set hai.** Ek hi engine ho to "Engine" wala option chhup jaata hai.
+- **Framework:** Next.js 16 (App Router), React 19, TypeScript
+- **3D:** three.js, React Three Fiber, `@react-three/postprocessing` (bloom, vignette, SMAA)
+- **Audio:** Web Audio API (decoding, analysis), `@breezystack/lamejs` (in-browser MP3 encoding)
+- **Voice APIs:** ElevenLabs Text-to-Speech, Sarvam AI Bulbul v3 (optional)
+- **Usage store:** Upstash Redis via REST (optional, recommended in production)
+- **Hosting:** Vercel
 
-| Engine | Kab rakhein | Kaise chalu/band karein |
+---
+
+## How it works
+
+```
+┌──────────────────── Browser (Next.js + React Three Fiber) ────────────────────┐
+│  Script ─► plan pauses (sentences, paragraphs, [pause] tags) ─► parts         │
+│     │                                                                         │
+│     │  POST /api/tts   (one part per request, with progress)                  │
+│     ▼                                                                         │
+│  Mastering: decode to 48 kHz ─► trim silence ─► insert exact pauses           │
+│             ─► edge fades ─► loudness normalise ─► MP3 (192 kbps) / WAV       │
+│  Player + download              3D scene ◄── Web Audio analyser               │
+└───────────────────────────────────────┬───────────────────────────────────────┘
+                                        │   API keys never leave the server
+┌──────────────────── Server (Next.js route handlers on Vercel) ────────────────┐
+│  validate ─► access / owner code ─► rate limit ─► daily quota ─► voice engine │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+Splitting the script on the client keeps each server request short, which avoids serverless timeouts and enables a live progress bar. All mastering and encoding happens in the browser, so the server never stores audio.
+
+---
+
+## Natural delivery
+
+Most text-to-speech tools read a script in one flat pass. Narrato improves on that in three layers.
+
+**1. Whole sentences go to the model.** Text is never split mid-sentence, so the model produces natural intonation: a breath at commas, rising pitch on questions, and falling pitch at full stops (including the Devanagari `।`).
+
+**2. Pauses are planned, not accidental.** Every API response starts and ends with a random amount of silence. Narrato trims it and inserts deliberate pauses instead:
+
+| Script element | Natural | Tight | Relaxed |
+|---|---|---|---|
+| Between sentence groups | 0.32 s | 0.18 s | 0.50 s |
+| Blank line (new paragraph) | 0.80 s | 0.50 s | 1.20 s |
+| `[pause]` or `[ruko]` | 1.00 s | 0.70 s | 1.40 s |
+| `[pause 2s]`, `[pause 500ms]` | exact (max 5 s) | exact | exact |
+
+**3. Delivery presets** map to each engine's expressiveness controls:
+
+| Delivery | ElevenLabs `stability` / `style` | Sarvam `temperature` | Best for |
+|---|---|---|---|
+| Calm | 0.70 / 0.00 | 0.35 | Documentaries, e-learning |
+| Natural | 0.45 / 0.20 | 0.60 | Storytelling, explainers |
+| Expressive | 0.28 / 0.45 | 0.85 | YouTube, ads, high energy |
+
+These values are starting points. Tune them in `lib/providers.ts` after listening tests.
+
+**Writing tips** (also shown in the app): use commas where a speaker would breathe, leave a blank line between ideas, use `...` or `—` for hesitation, and for Hinglish write Hindi words in Devanagari and English words in Latin script (e.g. `आपका order confirm हो गया`).
+
+---
+
+## Voice engines
+
+**Only engines with an API key configured appear on the site.** If only one engine is configured, the engine selector is hidden automatically.
+
+| Engine | Strengths | Enable / disable |
 |---|---|---|
-| **ElevenLabs** | English ke liye bahut natural. Hindi bhi bolta hai, par accent thoda videshi ho sakta hai. Free plan mein har mahine 10,000 credits milte hain. | `ELEVENLABS_API_KEY` daalo ya hatao, phir Redeploy |
-| **Sarvam Bulbul** | Hindi aur Hinglish ke liye best, Indian awaaz. Iske liye credits chahiye. | `SARVAM_API_KEY` daalo ya hatao, phir Redeploy |
+| **ElevenLabs** (default) | Very natural English, wide voice selection, multilingual model also speaks Hindi. | Set or remove `ELEVENLABS_API_KEY`, then redeploy. |
+| **Sarvam Bulbul v3** (optional) | Trained on Indian speech; strongest for Hindi and Hinglish with an Indian accent. | Set or remove `SARVAM_API_KEY`, then redeploy. |
 
-**ElevenLabs voices apne aap aati hain:** site tumhare ElevenLabs account ki saari voices load karti hai (naam, male/female, aur sample button ke saath). Isliye "voice not found" jaisi dikkat nahi aati. Iske liye API key mein **Voices: Read** permission on honi chahiye. Agar list load na ho, to site `ELEVENLABS_MALE_VOICE_ID` aur `ELEVENLABS_FEMALE_VOICE_ID` wali do voices use karti hai.
-
-**ElevenLabs free plan ka niyam:** free plan sirf non-commercial use ke liye hai, aur audio public share karte waqt ElevenLabs ko credit dena padta hai (jaise video description mein "elevenlabs.io"). Site ye yaad-dihani har audio ke neeche dikhati hai.
-
-> Pricing aur free limits badalti rehti hain, isliye sign up se pehle pricing pages check kar lena.
+**ElevenLabs voices load automatically** from the account behind the API key (via `GET /v2/voices`), so voice IDs are always valid. The key needs the **Voices: Read** permission. If the list cannot be loaded, the app falls back to `ELEVENLABS_MALE_VOICE_ID` and `ELEVENLABS_FEMALE_VOICE_ID`.
 
 ---
 
-## 4. Local setup (15 minute)
+## Getting started
 
-**Zaroori:** Node.js 20 ya naya ([nodejs.org](https://nodejs.org)), aur kam se kam ek API key.
+**Prerequisites:** Node.js 20 or later, and at least one voice engine API key.
 
 ```bash
-cd narrato
+# 1. Install dependencies
 npm install
+
+# 2. Create your local environment file
 cp .env.example .env.local
-#   SARVAM_API_KEY=...      ← https://dashboard.sarvam.ai
-#   ELEVENLABS_API_KEY=...  ← https://elevenlabs.io (optional)
+#    then fill in at least ELEVENLABS_API_KEY
+
+# 3. Start the development server
 npm run dev
 # open http://localhost:3000
 ```
 
-Jis engine ki key nahi hai, uske button pe laal dot dikhega.
+Useful scripts:
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Start the development server |
+| `npm run build` | Create a production build |
+| `npm run start` | Serve the production build |
+| `npm run typecheck` | Run the TypeScript compiler without emitting files |
 
 ---
 
-## 5. Deploy karke live link lo (Vercel, free)
+## Environment variables
 
-1. **GitHub:** naya repo banao aur is folder ki files upload karo. Browser se drag and drop bhi chalega. `node_modules` aur `.env.local` upload mat karna.
-2. [vercel.com](https://vercel.com) pe GitHub se login karo, **Add New → Project** chuno, aur repo import karo.
-3. **Environment Variables** mein `SARVAM_API_KEY`, `OWNER_CODE`, Upstash ki do values aur limits khud paste karo (section 6 dekho).
-4. **Deploy** dabao. Lagbhag 1 minute mein `https://narrato-xxxx.vercel.app` jaisa link mil jaayega.
-5. Baad mein env var badlo to **Deployments → Redeploy** karna padega.
+Set these in `.env.local` for local development and in **Vercel → Project → Settings → Environment Variables** for production. Redeploy after any change.
 
-> Vercel ka free Hobby plan non-commercial use ke liye hai. College, personal aur portfolio project ke liye ye theek hai.
-
----
-
-## 6. Free rakhna: daily limits aur kharcha
-
-**Sach baat:** API "free" sirf shuru ke credits tak hai. Uske baad har character ka paisa tumhare account se katega, chahe visitor ke liye site free ho. Isliye Narrato mein limits built-in hain.
-
-**Free credits kitne hain (Dec 2026 tak, sign up se pehle khud check karna)**
-
-| Engine | Free | Uske baad | Note |
+| Variable | Required | Default | Description |
 |---|---|---|---|
-| Sarvam Bulbul v3 | Sign up pe ₹100 ke credits (ek baar) | ₹30 per 10,000 characters | ₹100 ≈ 33,000 characters ≈ 40 min audio. Credits expire nahi hote. |
-| ElevenLabs | 10,000 credits har mahine | Paid plans | Free plan non-commercial hai aur attribution maangta hai. |
-
-> Sarvam ki apni website pe kahin ₹1,000 likha hai aur docs mein ₹100. Signup ke baad dashboard mein asli balance dekh lena.
-
-**Hisaab:** ~840 characters ≈ 1 minute audio. Sarvam pe 1 minute ≈ ₹2.5.
-
-**Limits (`.env.local` / Vercel env vars mein set karo, 0 = koi limit nahi)**
-
-| Variable | Default | Matlab |
-|---|---|---|
-| `DAILY_CHARS_PER_USER` | 1500 | Har visitor roz kitne characters (≈ 1.8 min audio) |
-| `SARVAM_DAILY_CHARS` | 3000 | Poori site roz Sarvam pe max. ₹100 free credit lagbhag 11 din chalega. |
-| `ELEVENLABS_DAILY_CHARS` | 300 | 10k/month ÷ 30 din |
-| `OWNER_CODE` | — | Tumhara secret code. Site pe "Owner? Enter code" mein daalo to koi limit nahi lagti. |
-| `LIMIT_TIMEZONE` | Asia/Kolkata | Raat 12 baje India time pe reset |
-
-Limits **words mein nahi, characters mein** hain, kyunki APIs characters ka hi bill banati hain. Hindi ka ek word lagbhag 4–6 characters ka hota hai.
-
-**Kaise kaam karta hai:** API call se pehle server characters gin ke quota se kaat leta hai. Call fail ho jaaye to characters wapas mil jaate hain. Script quota se lambi ho to Generate button band ho jaata hai aur UI saaf batata hai ki kitna bacha hai.
-
-**Vercel pe sahi limits ke liye Upstash Redis (free) zaroori hai.** Iske bina counters server memory mein rehte hain, aur Vercel pe har instance ki apni memory hoti hai, isliye limit sirf andaaze se lagegi. Setup (5 minute):
-1. [upstash.com](https://upstash.com) pe sign up karo, **Create Database** chuno (Redis, free tier).
-2. Database ke **REST API** section se `UPSTASH_REDIS_REST_URL` aur `UPSTASH_REDIS_REST_TOKEN` copy karo.
-3. Dono ko Vercel env vars mein daal ke **Redeploy** karo.
-
-**Ek kami jaan lo:** visitor ki pehchaan uske IP address se hoti hai. College ya office wifi pe sab ek hi IP share karte hain, isliye unki limit bhi share hogi. Mobile data pe IP badalta rehta hai. Hard per-person limit ke liye login chahiye (Roadmap dekho).
+| `ELEVENLABS_API_KEY` | One engine key is required | — | ElevenLabs API key. Needs *Text to Speech: Access* and *Voices: Read*. |
+| `ELEVENLABS_MODEL` | No | `eleven_multilingual_v2` | ElevenLabs model ID. |
+| `ELEVENLABS_OUTPUT_FORMAT` | No | `mp3_44100_128` | Source audio format. `mp3_44100_192` requires a paid tier. |
+| `ELEVENLABS_MALE_VOICE_ID` | No | — | Fallback male voice if the account voice list is unavailable. |
+| `ELEVENLABS_FEMALE_VOICE_ID` | No | — | Fallback female voice if the account voice list is unavailable. |
+| `SARVAM_API_KEY` | One engine key is required | — | Sarvam AI API key. Leave empty to hide Sarvam. |
+| `SARVAM_MODEL` | No | `bulbul:v3` | Sarvam TTS model. |
+| `DAILY_CHARS_PER_USER` | No | `1500` | Characters each visitor may generate per day. `0` disables the limit. |
+| `ELEVENLABS_DAILY_CHARS` | No | `300` | Site-wide daily character budget for ElevenLabs. `0` disables it. |
+| `SARVAM_DAILY_CHARS` | No | `3000` | Site-wide daily character budget for Sarvam. `0` disables it. |
+| `LIMIT_TIMEZONE` | No | `Asia/Kolkata` | Time zone that defines when "today" resets. |
+| `UPSTASH_REDIS_REST_URL` | Recommended | — | Upstash Redis REST URL for reliable usage counters. |
+| `UPSTASH_REDIS_REST_TOKEN` | Recommended | — | Upstash Redis REST token. |
+| `OWNER_CODE` | No | — | Secret code that bypasses all limits ("Owner? Enter code" in the app). |
+| `ACCESS_CODE` | No | — | If set, every visitor must enter this code to generate audio. |
+| `RATE_LIMIT_PER_MIN` | No | `40` | Maximum requests per minute per visitor. |
 
 ---
 
-## 7. Security checklist
+## Deployment
 
-- **`ACCESS_CODE` set karo.** Iske bina link wala koi bhi tumhare API credits khatam kar sakta hai.
-- Keys sirf `.env.local` aur Vercel settings mein rakho. Chat, screenshot ya code mein kabhi mat daalo.
-- Server har request check karta hai: text ki lambai, voice, language, delivery aur speed.
-- Per-minute rate limiter best-effort hai. Daily limits Upstash ke saath pakke ho jaate hain (section 6).
-- Provider dashboard mein monthly spending limit ya alert lagao.
+Narrato is designed for Vercel's free Hobby plan.
+
+1. **Push the code to GitHub.** Upload the project contents (not the outer folder) to a new repository. Never commit `.env.local`.
+2. **Create a free Upstash Redis database** (optional, recommended). Copy the REST URL and token from the database page.
+3. **Import the repository in Vercel.** Add New → Project → Import. The framework is detected as Next.js automatically.
+4. **Add environment variables** from the table above. Paste values without surrounding quotes.
+5. **Deploy.** Vercel builds the site and assigns a production domain.
+6. **Verify.** Open the site, enter the owner code, generate a short script, and download the result.
+
+Every subsequent commit to the main branch redeploys automatically. Changing environment variables requires a manual **Redeploy** from the Deployments tab.
+
+> Vercel's Hobby plan is intended for non-commercial use.
 
 ---
 
-## 8. Project structure
+## Usage limits and costs
+
+Free API credits are limited, and after they run out every generated character is billed to the key owner, even if the site is free for visitors. Narrato includes limits to keep usage predictable.
+
+**Provider allowances (as of December 2026; verify on each provider's pricing page):**
+
+| Engine | Free allowance | Paid rate | Notes |
+|---|---|---|---|
+| ElevenLabs | 10,000 credits per month | Paid plans | Free plan is non-commercial and requires attribution when audio is shared publicly. |
+| Sarvam Bulbul v3 | Signup credits (amount varies; check your dashboard) | ₹30 per 10,000 characters | Credits do not expire. |
+
+**Rule of thumb:** about 840 characters ≈ 1 minute of audio. Limits are counted in **characters**, not words, because providers bill per character.
+
+**How enforcement works:** before calling an engine, the server reserves the request's characters against the visitor's daily limit and the engine's site-wide budget. If the engine call fails, the characters are refunded. The UI shows the remaining quota and disables generation when a script would exceed it.
+
+**Production note:** without Upstash Redis, counters live in server memory. On Vercel each serverless instance has its own memory, so limits become approximate. Configure Upstash for reliable limits. Visitors are identified by IP address, so users on a shared network (e.g. campus Wi-Fi) share one limit.
+
+---
+
+## Security
+
+- API keys are read only on the server and are never sent to the browser.
+- Every request is validated: text length, engine, voice ID, language, delivery style, and speed.
+- ElevenLabs voice IDs are checked against the account's voice list.
+- Per-minute rate limiting and daily quotas protect API credits.
+- Set `ACCESS_CODE` to make the whole site private, and set a spending limit or alert in each provider's dashboard.
+- If a key is ever exposed, revoke it in the provider dashboard immediately and create a new one. Deleting it from Git history is not enough.
+
+---
+
+## Project structure
 
 ```
 app/
-  page.tsx            Landing page
-  layout.tsx          Fonts, metadata
-  globals.css         Design system
-  api/tts/route.ts    Ek part ko voice mein badalta hai (keys yahin use hoti hain)
-  api/config/route.ts UI ko batata hai kaun se engines configured hain
-  api/usage/route.ts  Visitor ka aaj ka bacha hua quota
-  api/voices/route.ts ElevenLabs account ki voices
+  page.tsx               Landing page (hero, studio, features, steps)
+  layout.tsx             Fonts and metadata
+  globals.css            Design system and component styles
+  icon.svg               Favicon
+  api/
+    tts/route.ts         Synthesises one script part (server-side keys)
+    voices/route.ts      Lists voices from the ElevenLabs account
+    usage/route.ts       Returns the visitor's remaining daily quota
+    config/route.ts      Reports which engines and codes are configured
 components/
-  Scene.tsx           3D Earth, Moon, stars, glow
-  InfoBadge.tsx       Corner ka "i" button (Designed by Jatin Prakash)
-  Studio.tsx          Script editor, controls, generate + mastering flow
-  Player.tsx          Custom player + download
+  Scene.tsx              3D Earth, Moon, stars, glow, mouse and audio reactivity
+  SceneLoader.tsx        Client-only loader for the 3D scene
+  Studio.tsx             Script editor, voice picker, generation and mastering flow
+  Player.tsx             Custom audio player with download
+  InfoBadge.tsx          Corner "i" button with the designer credit
 lib/
-  text.ts             Language detection, pause planning ([pause] tags), chunking
-  audio.ts            Decode, silence trim, pauses, fades, normalise, WAV/MP3 encode
-  audioBus.ts         Player → 3D scene audio levels
-  providers.ts        Sarvam + ElevenLabs calls, delivery presets (server only)
-  voices.ts           Voices, engines, delivery labels
-  rateLimit.ts        Per-minute limiter
-  usage.ts            Daily character limits (Upstash Redis / memory)
+  text.ts                Language detection, pause planning, chunking
+  audio.ts               Decode, trim, join, normalise, WAV/MP3 encoding
+  audioBus.ts            Shares live audio levels with the 3D scene
+  providers.ts           ElevenLabs and Sarvam clients, delivery presets
+  voices.ts              Engine and voice catalogue
+  usage.ts               Daily character limits (Upstash Redis or memory)
+  rateLimit.ts           Per-minute rate limiter
+public/textures/         Earth and Moon textures (see CREDITS.txt)
 ```
 
-**Tuning:** pause ki lambai `lib/text.ts` ke `RHYTHMS` mein hai, delivery values `lib/providers.ts` mein, aur voices `lib/voices.ts` mein.
+---
+
+## Testing and evaluation
+
+**Functional checklist**
+
+- [ ] Hindi, English, and Hinglish samples generate, play, and download.
+- [ ] `[pause 2s]` produces a gap of about two seconds when inspected in an audio editor.
+- [ ] A 5,000+ character script produces one file with no clicks or volume jumps at the joins.
+- [ ] Calm, Natural, and Expressive are clearly distinguishable.
+- [ ] The quota meter updates, generation is blocked at the limit, and the owner code removes it.
+- [ ] An incorrect access code returns HTTP 401.
+- [ ] Layout, playback, and download work on Android Chrome and iOS Safari.
+
+**Measuring naturalness (Mean Opinion Score)**
+
+1. Prepare ten test lines covering questions, exclamations, lists, numbers, Hinglish, and emotional content.
+2. Generate each line three ways: raw engine output without Narrato's pause planning, Narrato *Natural*, and Narrato *Expressive*.
+3. Ask at least five listeners to rate each clip from 1 to 5 for naturalness and pronunciation, without revealing which version they hear.
+4. Compare average scores. If Narrato's versions do not outperform the raw output, adjust the pause and delivery presets and repeat.
 
 ---
 
-## 9. Testing aur evaluation
+## Known limitations
 
-**Functional checks**
-- [ ] Teeno sample scripts generate aur play hote hain, aur `[pause]` wali jagah saaf pause sunai deta hai.
-- [ ] `[pause 2s]` ko Audacity mein kholo. Silence lagbhag 2 second honi chahiye.
-- [ ] 5000+ character ki script se ek file banti hai, aur joins pe koi click, jhatka ya volume jump nahi hai.
-- [ ] Calm, Natural aur Expressive mein saaf farq sunai deta hai.
-- [ ] Limit khatam hone pe button band ho jaata hai aur message aata hai. Owner code se limit hat jaati hai.
-- [ ] Galat access code pe 401 aata hai. Phone (Android Chrome, iPhone Safari) pe sab kaam karta hai.
-
-**Naturalness ko measure karo (sirf "achha lag raha hai" kaafi nahi)**
-1. 10 test lines lo: sawaal, exclamation, list, numbers, Hinglish aur ek emotional line.
-2. Har line ko 3 tarah banao: (a) poori script bina Narrato ke pauses ke (seedha engine se), (b) Narrato Natural, (c) Narrato Expressive.
-3. 5 log blind mein har clip ko 1–5 rate karein, naturalness aur pronunciation pe. Average nikalo (MOS).
-4. Agar (b) aur (c) ka score (a) se zyada nahi aata, to pause values aur delivery presets tune karo aur dobara test karo.
+- The ElevenLabs multilingual model speaks Hindi, but most stock voices have a non-Indian accent. Sarvam produces more authentic Hindi.
+- On the ElevenLabs free plan, only voices in the account (Default / My Voices) can be used through the API, not community Voice Library voices.
+- ElevenLabs MP3 output is decoded and re-encoded during mastering. Choose WAV for the highest quality.
+- A `[pause]` placed mid-sentence splits the sentence into two requests, which can reset intonation. Place pauses at sentence boundaries where possible.
+- Visitor limits are IP-based and therefore approximate.
+- Narrato uses hosted TTS APIs; it does not train or run its own speech model.
 
 ---
 
-## 10. Roadmap
+## Roadmap
 
-- **Pronunciation dictionary** for brand names (Sarvam `dict_id` support karta hai).
-- **Har line pe alag delivery:** jaise `[excited]` ya `[whisper]` tags. ElevenLabs v3/v4 ke audio tags ya alag-alag Sarvam temperature se.
-- **Voice preview** har voice card pe.
-- **Background music** ducking ke saath (Web Audio se mix).
-- **Subtitles (SRT)** ElevenLabs timestamps se.
-- **Login aur history** (Supabase ya Firebase), jisse har insaan ki pakki limit lag sake.
+- Pronunciation dictionary for brand names and technical terms
+- Per-line delivery tags such as `[excited]` or `[whisper]`
+- Background music with automatic ducking
+- Subtitle (SRT) export using word-level timestamps
+- User accounts with saved history and per-user limits
+- Streaming playback that starts before the full file is ready
 
 ---
 
-## 11. Limitations (sach-sach)
+## Credits
 
-- Code ka poora flow nakli test audio ke saath check kiya gaya hai. Asli voices sun ke delivery values tune karni padengi.
-- Sarvam voices ki gender aur tone naam ke hisaab se likhi gayi hai. Dashboard pe sun ke confirm karo.
-- ElevenLabs free plan pe sirf account ki voices (Default/My Voices) API se chalti hain. Voice Library ki community voices nahi chalti.
-- ElevenLabs ka MP3 decode hoke dobara MP3 banta hai, jisse thodi quality jaati hai. Best quality ke liye WAV download karo, ya env mein `ELEVENLABS_OUTPUT_FORMAT=mp3_44100_192` rakho (Creator tier).
-- Agar `[pause]` sentence ke beech mein ho, to dono hisse alag bole jaate hain, isliye wahan tone thodi reset ho sakti hai. Pause sentence ke end pe rakhna best hai.
-- Ye app API se voice banwata hai, apna model train nahi karta.
+- **Design and development:** Jatin Prakash
+- **Earth and Moon textures:** from the [three.js examples](https://github.com/mrdoob/three.js/tree/dev/examples/textures/planets) (MIT licence), derived from NASA public-domain imagery. See `public/textures/CREDITS.txt`.
+- **Voice synthesis:** [ElevenLabs](https://elevenlabs.io) and [Sarvam AI](https://www.sarvam.ai).
 
-**Textures:** Earth aur Moon ki images three.js examples (MIT) se hain, jo NASA ki public-domain imagery se bani hain. Details `public/textures/CREDITS.txt` mein hain.
-
-**Ethics:** kisi asli insaan ki awaaz uski permission ke bina imitate mat karo. Public content mein bata do ki awaaz AI-generated hai.
+**Responsible use:** do not imitate a real person's voice without their consent, and disclose that published audio is AI-generated. When using the ElevenLabs free plan, credit ElevenLabs when sharing audio publicly.
