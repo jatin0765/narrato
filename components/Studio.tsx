@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DELIVERY, PROVIDERS, VOICES, type AudioFormat, type Delivery, type Gender, type Provider } from "@/lib/voices";
+import { DELIVERY, PROVIDERS, VOICES, type AudioFormat, type Delivery, type Gender, type Provider, type Voice } from "@/lib/voices";
 import { estimateSeconds, formatTime, planScript, resolveLang, RHYTHMS, scriptMix, type LangMode, type Rhythm } from "@/lib/text";
 import { decodeToPcm, encodeMp3, encodeWav, master, trimSilence, type Part } from "@/lib/audio";
 import { bus } from "@/lib/audioBus";
@@ -26,6 +26,7 @@ const SAMPLES: { label: string; text: string }[] = [
 
 interface Take {
   id: number;
+  provider: Provider;
   url: string;
   name: string;
   voice: string;
@@ -53,8 +54,11 @@ export default function Studio() {
   const [accessCode, setAccessCode] = useState("");
   const [showCode, setShowCode] = useState(false);
   const [usage, setUsage] = useState<{ owner: boolean; userUsed: number; userLimit: number; siteUsed: number; siteLimit: number } | null>(null);
+  const [accountVoices, setAccountVoices] = useState<Voice[] | null>(null);
+  const [previewing, setPreviewing] = useState("");
   const abort = useRef<AbortController | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const previewEl = useRef<HTMLAudioElement | null>(null);
 
   // Restore the unsent draft and access code (convenience only).
   useEffect(() => {
@@ -68,7 +72,14 @@ export default function Studio() {
       .then((r) => r.json())
       .then((c) => {
         setConfig(c);
-        if (!c.providers.sarvam && c.providers.elevenlabs) pickProvider("elevenlabs");
+        if (!c.providers.sarvam && c.providers.elevenlabs) setProvider("elevenlabs");
+        // Load the real voices from the ElevenLabs account.
+        if (c.providers.elevenlabs) {
+          fetch("/api/voices")
+            .then((r) => r.json())
+            .then((j: { voices: Voice[] }) => j.voices?.length && setAccountVoices(j.voices))
+            .catch(() => {});
+        }
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -96,7 +107,35 @@ export default function Studio() {
     return () => clearTimeout(t);
   }, [provider, accessCode, refreshUsage]);
 
-  const voices = VOICES[provider].filter((v) => v.gender === gender);
+  const voicesFor = useCallback(
+    (p: Provider): Voice[] => (p === "elevenlabs" && accountVoices?.length ? accountVoices : VOICES[p]),
+    [accountVoices],
+  );
+  const allVoices = voicesFor(provider);
+  const voices = allVoices.filter((v) => v.gender === gender);
+  // Engines that have an API key on the server. Unconfigured ones are hidden.
+  const engines = (Object.keys(PROVIDERS) as Provider[]).filter((p) => !config || config.providers[p]);
+
+  // Keep the selected voice valid when the engine or voice list changes.
+  useEffect(() => {
+    if (!allVoices.some((v) => v.id === voice)) {
+      setVoice((allVoices.find((x) => x.gender === gender) ?? allVoices[0])?.id ?? "");
+    }
+  }, [allVoices, voice, gender]);
+
+  function playPreview(v: Voice) {
+    if (!v.preview) return;
+    previewEl.current?.pause();
+    if (previewing === v.id) {
+      setPreviewing("");
+      return;
+    }
+    const a = new Audio(v.preview);
+    previewEl.current = a;
+    setPreviewing(v.id);
+    a.onended = () => setPreviewing("");
+    a.play().catch(() => setPreviewing(""));
+  }
   const lang = resolveLang(langMode, text);
   const mix = scriptMix(text);
   const plan = useMemo(() => planScript(text, rhythm, PROVIDERS[provider].maxChunk), [text, rhythm, provider]);
@@ -117,12 +156,13 @@ export default function Studio() {
 
   function pickProvider(p: Provider) {
     setProvider(p);
-    setVoice((VOICES[p].find((x) => x.gender === gender) ?? VOICES[p][0]).id);
+    const list = voicesFor(p);
+    setVoice((list.find((x) => x.gender === gender) ?? list[0]).id);
   }
 
   function pickGender(g: Gender) {
     setGender(g);
-    setVoice((VOICES[provider].find((x) => x.gender === g) ?? VOICES[provider][0]).id);
+    setVoice((allVoices.find((x) => x.gender === g) ?? allVoices[0]).id);
   }
 
   function insertPause() {
@@ -177,10 +217,10 @@ export default function Studio() {
       setProgress(1);
 
       const url = URL.createObjectURL(blob);
-      const v = VOICES[provider].find((x) => x.id === voice)!;
+      const v = allVoices.find((x) => x.id === voice) ?? allVoices[0];
       const stamp = new Date();
       const name = `narrato-${v.name.split(" ")[0].toLowerCase()}-${stamp.getHours()}${String(stamp.getMinutes()).padStart(2, "0")}.${format}`;
-      const take: Take = { id: stamp.getTime(), url, name, voice: v.name, format };
+      const take: Take = { id: stamp.getTime(), provider, url, name, voice: v.name, format };
       setTakes((t) => [take, ...t].slice(0, 6));
       setActive(take);
       setStatus("done");
@@ -195,7 +235,7 @@ export default function Studio() {
     } finally {
       bus.generating = false;
     }
-  }, [plan, busy, tooLong, quotaMsg, accessCode, provider, voice, lang, pace, delivery, format, refreshUsage]);
+  }, [plan, busy, tooLong, quotaMsg, accessCode, provider, voice, lang, pace, delivery, format, refreshUsage, allVoices]);
 
   // Ctrl/Cmd + Enter to generate
   useEffect(() => {
@@ -251,18 +291,22 @@ export default function Studio() {
 
         {/* ── Controls ── */}
         <div className="controls">
-          <div className="field">
-            <span className="label">Engine</span>
-            <div className="seg">
-              {(Object.keys(PROVIDERS) as Provider[]).map((p) => (
-                <button key={p} aria-pressed={provider === p} onClick={() => pickProvider(p)}>
-                  {PROVIDERS[p].label}
-                  {config && !config.providers[p] && <i className="dot" title="No API key set" />}
-                </button>
-              ))}
+          {config && engines.length > 1 && (
+            <div className="field">
+              <span className="label">Engine</span>
+              <div className="seg">
+                {engines.map((p) => (
+                  <button key={p} aria-pressed={provider === p} onClick={() => pickProvider(p)}>
+                    {PROVIDERS[p].label}
+                  </button>
+                ))}
+              </div>
+              <small>{PROVIDERS[provider].blurb}</small>
             </div>
-            <small>{PROVIDERS[provider].blurb}</small>
-          </div>
+          )}
+          {config && engines.length === 0 && (
+            <p className="error">No voice engine is set up yet. Add ELEVENLABS_API_KEY (or SARVAM_API_KEY) in Vercel settings and redeploy.</p>
+          )}
 
           <div className="field">
             <span className="label">Voice</span>
@@ -273,16 +317,28 @@ export default function Studio() {
                 </button>
               ))}
             </div>
-            <div className="voices">
+            <div className={`voices${voices.length > 6 ? " many" : ""}`}>
               {voices.map((v) => (
-                <button key={v.id} className="voice" aria-pressed={voice === v.id} onClick={() => setVoice(v.id)}>
-                  <span className="avatar" aria-hidden>{v.name[0]}</span>
-                  <span>
-                    <b>{v.name}</b>
-                    <small>{v.tone}</small>
-                  </span>
-                </button>
+                <div key={v.id} className="voice-wrap">
+                  <button className="voice" aria-pressed={voice === v.id} onClick={() => setVoice(v.id)}>
+                    <span className="avatar" aria-hidden>{v.name[0]}</span>
+                    <span>
+                      <b>{v.name}</b>
+                      <small>{v.tone}</small>
+                    </span>
+                  </button>
+                  {v.preview && (
+                    <button className="pv" onClick={() => playPreview(v)} aria-label={previewing === v.id ? `Stop ${v.name} sample` : `Play ${v.name} sample`}>
+                      {previewing === v.id ? (
+                        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+                      ) : (
+                        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
+                      )}
+                    </button>
+                  )}
+                </div>
               ))}
+              {!voices.length && <small>No {gender} voices in this account yet.</small>}
             </div>
           </div>
 
@@ -313,7 +369,8 @@ export default function Studio() {
             <input id="pace" type="range" min={0.6} max={1.6} step={0.05} value={pace} onChange={(e) => setPace(Number(e.target.value))} style={{ ["--p" as string]: `${((pace - 0.6) / 1.0) * 100}%` }} />
           </div>
 
-          <div className="two">
+          <div className={provider === "sarvam" ? "two" : ""}>
+            {provider === "sarvam" && (
             <div className="field">
               <label className="label" htmlFor="lang">Language</label>
               <select id="lang" value={langMode} onChange={(e) => setLangMode(e.target.value as LangMode)}>
@@ -322,6 +379,7 @@ export default function Studio() {
                 <option value="en-IN">English (Indian)</option>
               </select>
             </div>
+            )}
             <div className="field">
               <label className="label" htmlFor="fmt">Download as</label>
               <select id="fmt" value={format} onChange={(e) => setFormat(e.target.value as AudioFormat)}>
@@ -385,6 +443,7 @@ export default function Studio() {
       {active && (
         <div className="output">
           <Player key={active.id} src={active.url} name={active.name} title={`${active.voice} · ${active.format.toUpperCase()}`} />
+          {active.provider === "elevenlabs" && <small className="credit">Voice generated with ElevenLabs. On the free plan, credit "elevenlabs.io" when you share it.</small>}
           {takes.length > 1 && (
             <div className="takes">
               <span className="label">This session</span>

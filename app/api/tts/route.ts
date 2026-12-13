@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { synthesize, ProviderError } from "@/lib/providers";
+import { elevenVoices, synthesize, ProviderError } from "@/lib/providers";
 import { allow } from "@/lib/rateLimit";
 import { isOwner, refund, reserve, visitorId } from "@/lib/usage";
 import { DELIVERY, isValidVoice, PROVIDERS, type Delivery, type Provider } from "@/lib/voices";
@@ -43,7 +43,16 @@ export async function POST(req: NextRequest) {
   if (!(provider in PROVIDERS)) return bad("Unknown provider.");
   if (!text) return bad("Script is empty.");
   if (text.length > MAX_CHARS[provider]) return bad(`Each part must be under ${MAX_CHARS[provider]} characters.`);
-  if (!isValidVoice(provider, voice)) return bad("Unknown voice for this provider.");
+  if (!isValidVoice(provider, voice)) {
+    // ElevenLabs: accept real voice ids from the owner's account.
+    if (provider !== "elevenlabs" || !/^[A-Za-z0-9]{8,40}$/.test(voice)) return bad("Unknown voice for this provider.");
+    try {
+      const list = await elevenVoices();
+      if (list.length && !list.some((v) => v.id === voice)) return bad("This voice isn't in the ElevenLabs account.");
+    } catch {
+      // Voice list unavailable (e.g. key lacks Voices: Read). ElevenLabs itself will reject a bad id.
+    }
+  }
   if (lang !== "hi-IN" && lang !== "en-IN") return bad("Language must be hi-IN or en-IN.");
   if (!(delivery in DELIVERY)) return bad("Delivery must be calm, natural or expressive.");
   if (!Number.isFinite(pace) || pace < 0.5 || pace > 2) return bad("Pace must be between 0.5 and 2.");

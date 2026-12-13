@@ -1,6 +1,6 @@
 // Server-only: talks to the TTS providers. API keys never leave the server.
 import "server-only";
-import type { Delivery, Provider } from "./voices";
+import type { Delivery, Provider, Voice } from "./voices";
 import type { Lang } from "./text";
 
 export interface SynthRequest {
@@ -88,10 +88,13 @@ async function elevenlabs(req: SynthRequest): Promise<SynthResult> {
   const key = process.env.ELEVENLABS_API_KEY;
   if (!key) throw new ProviderError("ElevenLabs API key is not configured on the server.", 500);
 
+  // Account voices arrive as real ids; "el-male"/"el-female" are env-var fallback slots.
   const voiceId =
     req.voice === "el-female"
       ? process.env.ELEVENLABS_FEMALE_VOICE_ID || "EXAVITQu4vr4xnVDxDoL"
-      : process.env.ELEVENLABS_MALE_VOICE_ID || "JBFqnCBsd6RMkjVDRZzb";
+      : req.voice === "el-male"
+        ? process.env.ELEVENLABS_MALE_VOICE_ID || "JBFqnCBsd6RMkjVDRZzb"
+        : req.voice;
   const format = process.env.ELEVENLABS_OUTPUT_FORMAT || "mp3_44100_128";
   const s = ELEVEN_SETTINGS[req.delivery];
 
@@ -115,6 +118,41 @@ async function elevenlabs(req: SynthRequest): Promise<SynthResult> {
   );
   if (!res.ok) throw new ProviderError(`ElevenLabs: ${await readError(res)}`, res.status === 429 ? 429 : 502);
   return { audio: Buffer.from(await res.arrayBuffer()), mime: "audio/mpeg" };
+}
+
+// ── ElevenLabs account voices ────────────────────────────────────
+// Loads the voices that actually exist in the key owner's account, so ids are
+// always valid. Needs the API key's "Voices: Read" permission. Cached 10 minutes.
+let voiceCache: { at: number; voices: Voice[] } | null = null;
+
+export async function elevenVoices(): Promise<Voice[]> {
+  const key = process.env.ELEVENLABS_API_KEY;
+  if (!key) return [];
+  if (voiceCache && Date.now() - voiceCache.at < 10 * 60_000) return voiceCache.voices;
+
+  const res = await fetch("https://api.elevenlabs.io/v2/voices?page_size=100", {
+    headers: { "xi-api-key": key },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new ProviderError(`ElevenLabs voices: ${await readError(res)}`, res.status === 401 ? 401 : 502);
+
+  const json = (await res.json()) as {
+    voices?: { voice_id: string; name: string; category?: string; labels?: Record<string, string>; preview_url?: string | null }[];
+  };
+  const voices: Voice[] = (json.voices ?? []).map((v) => {
+    // Names look like "Bella - Professional, Bright, Warm"
+    const [first, ...rest] = v.name.split(" - ");
+    const tone = rest.join(" - ") || v.labels?.description || v.labels?.use_case || v.category || "";
+    return {
+      id: v.voice_id,
+      name: first.trim(),
+      gender: v.labels?.gender?.toLowerCase() === "male" ? "male" : "female",
+      tone: tone.trim().slice(0, 42),
+      preview: v.preview_url || undefined,
+    };
+  });
+  voiceCache = { at: Date.now(), voices };
+  return voices;
 }
 
 export async function synthesize(provider: Provider, req: SynthRequest): Promise<SynthResult> {

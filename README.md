@@ -61,7 +61,7 @@ Upar ki values pehli koshish hain, final nahi. Sarvam ke docs ke mutabik tempera
 | Feature | Detail |
 |---|---|
 | Hindi, English aur Hinglish | Devanagari dikhe to `hi-IN` model use hota hai, jo mixed English words bhi padh leta hai. Manual override bhi hai. |
-| Male aur female voices | Sarvam Bulbul v3 ki 8 chuni hui voices hain. ElevenLabs ki 2 slots env vars se badal sakte ho. |
+| Male aur female voices | ElevenLabs account ki saari voices sample button ke saath, aur Sarvam ki 8 chuni hui voices. |
 | Natural delivery | Planned pauses, `[pause]` tags, Calm/Natural/Expressive aur Tight/Natural/Relaxed presets. |
 | Lambi script | Max 12,000 characters (lagbhag 14 minute). Sentence pe todi jaati hai aur ek seamless file mein judti hai. |
 | Studio export | MP3 192 kbps ya WAV 48 kHz lossless, dono engines ke liye. |
@@ -72,16 +72,20 @@ Upar ki values pehli koshish hain, final nahi. Sarvam ke docs ke mutabik tempera
 
 ---
 
-## 3. Engine kyun chuna
+## 3. Engines: kaun sa dikhega
 
-| | **Sarvam Bulbul** (default) | **ElevenLabs** |
+**Site pe sirf wahi engine dikhta hai jiski API key Vercel mein set hai.** Ek hi engine ho to "Engine" wala option chhup jaata hai.
+
+| Engine | Kab rakhein | Kaise chalu/band karein |
 |---|---|---|
-| Kisme best | Hindi, Hinglish, Indian accent | English expressiveness |
-| Hinglish | Code-mixed text officially supported hai | Theek hai, par accent kam Indian lagta hai |
-| Engine se kya aata hai | WAV 48 kHz (lossless) | MP3 (env se format set hota hai) |
-| Limit | 2500 chars per request (app 1500 bhejta hai) | App 2500 bhejta hai |
+| **ElevenLabs** | English ke liye bahut natural. Hindi bhi bolta hai, par accent thoda videshi ho sakta hai. Free plan mein har mahine 10,000 credits milte hain. | `ELEVENLABS_API_KEY` daalo ya hatao, phir Redeploy |
+| **Sarvam Bulbul** | Hindi aur Hinglish ke liye best, Indian awaaz. Iske liye credits chahiye. | `SARVAM_API_KEY` daalo ya hatao, phir Redeploy |
 
-> Pricing aur free limits badalti rehti hain, isliye sign up se pehle dono ke pricing pages check kar lena.
+**ElevenLabs voices apne aap aati hain:** site tumhare ElevenLabs account ki saari voices load karti hai (naam, male/female, aur sample button ke saath). Isliye "voice not found" jaisi dikkat nahi aati. Iske liye API key mein **Voices: Read** permission on honi chahiye. Agar list load na ho, to site `ELEVENLABS_MALE_VOICE_ID` aur `ELEVENLABS_FEMALE_VOICE_ID` wali do voices use karti hai.
+
+**ElevenLabs free plan ka niyam:** free plan sirf non-commercial use ke liye hai, aur audio public share karte waqt ElevenLabs ko credit dena padta hai (jaise video description mein "elevenlabs.io"). Site ye yaad-dihani har audio ke neeche dikhati hai.
+
+> Pricing aur free limits badalti rehti hain, isliye sign up se pehle pricing pages check kar lena.
 
 ---
 
@@ -173,6 +177,7 @@ app/
   api/tts/route.ts    Ek part ko voice mein badalta hai (keys yahin use hoti hain)
   api/config/route.ts UI ko batata hai kaun se engines configured hain
   api/usage/route.ts  Visitor ka aaj ka bacha hua quota
+  api/voices/route.ts ElevenLabs account ki voices
 components/
   Scene.tsx           3D orb, rings, particles, bloom
   Studio.tsx          Script editor, controls, generate + mastering flow
@@ -224,6 +229,7 @@ lib/
 
 - Code ka poora flow nakli test audio ke saath check kiya gaya hai. Asli voices sun ke delivery values tune karni padengi.
 - Sarvam voices ki gender aur tone naam ke hisaab se likhi gayi hai. Dashboard pe sun ke confirm karo.
+- ElevenLabs free plan pe sirf account ki voices (Default/My Voices) API se chalti hain. Voice Library ki community voices nahi chalti.
 - ElevenLabs ka MP3 decode hoke dobara MP3 banta hai, jisse thodi quality jaati hai. Best quality ke liye WAV download karo, ya env mein `ELEVENLABS_OUTPUT_FORMAT=mp3_44100_192` rakho (Creator tier).
 - Agar `[pause]` sentence ke beech mein ho, to dono hisse alag bole jaate hain, isliye wahan tone thodi reset ho sakti hai. Pause sentence ke end pe rakhna best hai.
 - Ye app API se voice banwata hai, apna model train nahi karta.

@@ -12,6 +12,7 @@ export interface Voice {
   name: string;
   gender: Gender;
   tone: string;
+  preview?: string; // short sample clip URL (ElevenLabs account voices)
 }
 
 export const PROVIDERS: Record<Provider, { label: string; blurb: string; maxChunk: number }> = {
@@ -45,7 +46,8 @@ export const VOICES: Record<Provider, Voice[]> = {
     { id: "kavya", name: "Kavya", gender: "female", tone: "Calm, explainer" },
   ],
   elevenlabs: [
-    // Server maps these slots to real voice ids from env vars.
+    // Fallback only: the site normally loads your real ElevenLabs voices from
+    // your account (/api/voices). These slots map to env-var voice ids.
     { id: "el-male", name: "Male (ElevenLabs)", gender: "male", tone: "Expressive, studio" },
     { id: "el-female", name: "Female (ElevenLabs)", gender: "female", tone: "Expressive, studio" },
   ],
