@@ -1,5 +1,6 @@
 import SceneLoader from "@/components/SceneLoader";
 import Studio from "@/components/Studio";
+import InfoBadge from "@/components/InfoBadge";
 
 const FEATURES = [
   { k: "Reads like a person", v: "Breaths at commas, falls at full stops, rises on questions, and pauses where a human would." },
@@ -19,6 +20,7 @@ export default function Home() {
   return (
     <>
       <SceneLoader />
+      <InfoBadge />
       <div className="page">
         <header className="nav">
           <a href="#" className="logo">

@@ -1,63 +1,17 @@
 "use client";
 
-// Full-screen 3D background: a liquid "voice orb" that breathes when idle,
-// swirls while audio is being generated, and reacts to the playing audio.
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
+// Full-screen 3D background: a realistic Earth (day side, city lights at night,
+// moving clouds, glowing atmosphere) with an orbiting Moon. The atmosphere
+// pulses while audio is generated and reacts to the playing voice. The Earth
+// leans toward the mouse and glows when the cursor is over it.
+import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import { EffectComposer, Bloom, Vignette, SMAA } from "@react-three/postprocessing";
-import { useEffect, useMemo, useRef } from "react";
+import { Suspense, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { bus, readLevels } from "@/lib/audioBus";
 
-const noise = /* glsl */ `
-// Simplex 3D noise — Ashima Arts / Stefan Gustavson (MIT)
-vec4 permute(vec4 x){return mod(((x*34.0)+1.0)*x,289.0);}
-vec4 taylorInvSqrt(vec4 r){return 1.79284291400159-0.85373472095314*r;}
-float snoise(vec3 v){
-  const vec2 C=vec2(1.0/6.0,1.0/3.0);const vec4 D=vec4(0.0,0.5,1.0,2.0);
-  vec3 i=floor(v+dot(v,C.yyy));vec3 x0=v-i+dot(i,C.xxx);
-  vec3 g=step(x0.yzx,x0.xyz);vec3 l=1.0-g;vec3 i1=min(g.xyz,l.zxy);vec3 i2=max(g.xyz,l.zxy);
-  vec3 x1=x0-i1+C.xxx;vec3 x2=x0-i2+2.0*C.xxx;vec3 x3=x0-1.0+3.0*C.xxx;
-  i=mod(i,289.0);
-  vec4 p=permute(permute(permute(i.z+vec4(0.0,i1.z,i2.z,1.0))+i.y+vec4(0.0,i1.y,i2.y,1.0))+i.x+vec4(0.0,i1.x,i2.x,1.0));
-  float n_=1.0/7.0;vec3 ns=n_*D.wyz-D.xzx;
-  vec4 j=p-49.0*floor(p*ns.z*ns.z);vec4 x_=floor(j*ns.z);vec4 y_=floor(j-7.0*x_);
-  vec4 x=x_*ns.x+ns.yyyy;vec4 y=y_*ns.x+ns.yyyy;vec4 h=1.0-abs(x)-abs(y);
-  vec4 b0=vec4(x.xy,y.xy);vec4 b1=vec4(x.zw,y.zw);
-  vec4 s0=floor(b0)*2.0+1.0;vec4 s1=floor(b1)*2.0+1.0;vec4 sh=-step(h,vec4(0.0));
-  vec4 a0=b0.xzyw+s0.xzyw*sh.xxyy;vec4 a1=b1.xzyw+s1.xzyw*sh.zzww;
-  vec3 p0=vec3(a0.xy,h.x);vec3 p1=vec3(a0.zw,h.y);vec3 p2=vec3(a1.xy,h.z);vec3 p3=vec3(a1.zw,h.w);
-  vec4 norm=taylorInvSqrt(vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3)));
-  p0*=norm.x;p1*=norm.y;p2*=norm.z;p3*=norm.w;
-  vec4 m=max(0.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.0);m=m*m;
-  return 42.0*dot(m*m,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));
-}`;
-
-const vert = /* glsl */ `
-uniform float uTime; uniform float uAmp; uniform float uBass;
-varying float vDisp; varying vec3 vNormal; varying vec3 vView;
-${noise}
-void main(){
-  float t = uTime * 0.35;
-  float n = snoise(normal * 1.6 + vec3(t)) * (0.07 + uAmp * 0.5);
-  n += snoise(normal * 4.0 - vec3(t * 1.7)) * (0.03 + uBass * 0.25);
-  vec3 pos = position + normal * n;
-  vDisp = n;
-  vec4 mv = modelViewMatrix * vec4(pos, 1.0);
-  vNormal = normalize(normalMatrix * normal);
-  vView = normalize(-mv.xyz);
-  gl_Position = projectionMatrix * mv;
-}`;
-
-const frag = /* glsl */ `
-uniform vec3 uA; uniform vec3 uB; uniform vec3 uC; uniform float uAmp; uniform float uHover;
-varying float vDisp; varying vec3 vNormal; varying vec3 vView;
-void main(){
-  float fres = pow(1.0 - max(dot(vNormal, vView), 0.0), 2.4);
-  vec3 col = mix(uA, uB, smoothstep(-0.15, 0.3, vDisp));
-  col = mix(col, uC, fres * 0.9);
-  col += fres * (0.18 + uAmp * 1.1 + uHover * 0.45);
-  gl_FragColor = vec4(col, 1.0);
-}`;
+const R = 1.15; // Earth radius in scene units
+const SUN = new THREE.Vector3(-4, 1.6, 4.5).normalize(); // light from the front-left
 
 // ── Mouse tracking ───────────────────────────────────────────────
 // The 3D canvas sits *behind* the page, so it never receives mouse events
@@ -86,63 +40,209 @@ function usePointer() {
   }, []);
 }
 
-function Orb() {
+// ── Atmosphere glow (fresnel rim, additive) ──────────────────────
+const atmoVert = /* glsl */ `
+varying vec3 vN; varying vec3 vV;
+void main(){
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vN = normalize(normalMatrix * normal);
+  vV = normalize(-mv.xyz);
+  gl_Position = projectionMatrix * mv;
+}`;
+const atmoFrag = /* glsl */ `
+uniform vec3 uColor; uniform float uPower; uniform float uStrength;
+varying vec3 vN; varying vec3 vV;
+void main(){
+  float f = pow(1.0 - abs(dot(vN, vV)), uPower);
+  gl_FragColor = vec4(uColor * f * uStrength, f);
+}`;
+
+// Outer glow, seen from inside a slightly bigger sphere: brightest at the
+// planet's edge and fading to nothing at the glow's own edge (no hard line).
+const glowFrag = /* glsl */ `
+uniform vec3 uColor; uniform float uStrength; uniform float uLimb;
+varying vec3 vN; varying vec3 vV;
+void main(){
+  float d = clamp(-dot(vN, vV), 0.0, 1.0);
+  float f = pow(clamp(d / uLimb, 0.0, 1.0), 2.4);
+  gl_FragColor = vec4(uColor * f * uStrength, f);
+}`;
+
+function useTextures() {
+  const { gl } = useThree();
+  const tex = useLoader(THREE.TextureLoader, [
+    "/textures/earth-day.jpg",
+    "/textures/earth-night.jpg",
+    "/textures/earth-normal.jpg",
+    "/textures/earth-specular.jpg",
+    "/textures/earth-clouds.png",
+    "/textures/moon.jpg",
+  ]);
+  return useMemo(() => {
+    const aniso = gl.capabilities.getMaxAnisotropy(); // keeps the surface sharp at glancing angles
+    tex.forEach((t, i) => {
+      t.anisotropy = aniso;
+      // Colour maps are sRGB; normal/specular maps are data.
+      t.colorSpace = i === 2 || i === 3 ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+      t.needsUpdate = true;
+    });
+    const [day, night, normal, specular, clouds, moon] = tex;
+    return { day, night, normal, specular, clouds, moon };
+  }, [tex, gl]);
+}
+
+function Earth() {
+  const t = useTextures();
   const tilt = useRef<THREE.Group>(null);
-  const mesh = useRef<THREE.Mesh>(null);
-  const smooth = useRef({ amp: 0, bass: 0, hover: 0, tx: 0, ty: 0 });
+  const spin = useRef<THREE.Group>(null);
+  const cloudRef = useRef<THREE.Mesh>(null);
   const world = useMemo(() => new THREE.Vector3(), []);
-  const uniforms = useMemo(
+  const smooth = useRef({ amp: 0, bass: 0, hover: 0, tx: 0, ty: 0 });
+
+  // Phong material + a small patch so city lights only appear on the night side.
+  const surface = useMemo(() => {
+    const m = new THREE.MeshPhongMaterial({
+      map: t.day,
+      normalMap: t.normal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      specularMap: t.specular,
+      specular: new THREE.Color("#3a4f66"), // ocean sun-glint: small and crisp, not a blurry patch
+      shininess: 55,
+      emissiveMap: t.night,
+      emissive: new THREE.Color("#ffd29a"),
+      emissiveIntensity: 1.25,
+    });
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uSun = { value: SUN };
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vWN;")
+        .replace("#include <beginnormal_vertex>", "#include <beginnormal_vertex>\nvWN = normalize(mat3(modelMatrix) * objectNormal);");
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vWN;\nuniform vec3 uSun;")
+        .replace(
+          "#include <emissivemap_fragment>",
+          "#include <emissivemap_fragment>\n totalEmissiveRadiance *= smoothstep(0.1, -0.3, dot(normalize(vWN), uSun));",
+        );
+    };
+    return m;
+  }, [t]);
+
+  const atmo = useMemo(
     () => ({
-      uTime: { value: 0 },
-      uAmp: { value: 0 },
-      uBass: { value: 0 },
-      uHover: { value: 0 },
-      uA: { value: new THREE.Color("#061a2e") },
-      uB: { value: new THREE.Color("#19e3c1") },
-      uC: { value: new THREE.Color("#ff6b4a") },
+      uColor: { value: new THREE.Color("#4fc3ff") },
+      uStrength: { value: 1.1 },
+      uLimb: { value: Math.sqrt(1 - 1 / (1.14 * 1.14)) }, // where the planet's edge sits inside the glow shell
+    }),
+    [],
+  );
+  const rim = useMemo(
+    () => ({
+      uColor: { value: new THREE.Color("#7fe3ff") },
+      uPower: { value: 4.5 },
+      uStrength: { value: 0.45 },
     }),
     [],
   );
 
   useFrame((state, dt) => {
-    if (!mesh.current || !tilt.current) return;
+    if (!tilt.current || !spin.current) return;
     const s = smooth.current;
     const lv = readLevels();
-    const gen = bus.generating ? 0.35 + Math.sin(state.clock.elapsedTime * 6) * 0.1 : 0;
+    const gen = bus.generating ? 0.35 + Math.sin(state.clock.elapsedTime * 5) * 0.15 : 0;
 
-    // How close is the mouse to the orb on screen? (0 = far, 1 = right on it)
-    mesh.current.getWorldPosition(world).project(state.camera);
+    // How close is the mouse to the Earth on screen? (0 = far, 1 = right on it)
+    spin.current.getWorldPosition(world).project(state.camera);
     const aspect = state.size.width / state.size.height;
     const dx = (ptr.x - world.x) * aspect;
     const dy = ptr.y - world.y;
     const near = ptr.inside && !reduceMotion() ? THREE.MathUtils.smoothstep(1 - Math.hypot(dx, dy) / 0.9, 0, 1) : 0;
 
-    s.amp = damp(s.amp, Math.max(lv.level * 1.8, gen), 8, dt);
+    s.amp = damp(s.amp, Math.max(lv.level * 1.6, gen), 8, dt);
     s.bass = damp(s.bass, lv.bass, 10, dt);
     s.hover = damp(s.hover, near, 4, dt);
-    // Lean gently toward the cursor, settle back when it leaves.
-    s.tx = damp(s.tx, ptr.inside ? -dy * 0.35 : 0, 3, dt);
-    s.ty = damp(s.ty, ptr.inside ? dx * 0.35 : 0, 3, dt);
-
-    const energy = s.amp + s.hover * 0.22;
-    uniforms.uTime.value += dt * (1 + energy * 3);
-    uniforms.uAmp.value = energy;
-    uniforms.uBass.value = s.bass;
-    uniforms.uHover.value = s.hover;
+    s.tx = damp(s.tx, ptr.inside ? -dy * 0.3 : 0, 3, dt);
+    s.ty = damp(s.ty, ptr.inside ? dx * 0.3 : 0, 3, dt);
 
     tilt.current.rotation.set(s.tx, s.ty, 0);
-    mesh.current.rotation.y += dt * (0.08 + s.amp * 0.6);
-    mesh.current.rotation.x += dt * 0.03;
-    mesh.current.scale.setScalar(1 + s.bass * 0.18 + s.hover * 0.06);
+    spin.current.rotation.y += dt * (0.035 + s.amp * 0.25 + s.hover * 0.04);
+    if (cloudRef.current) cloudRef.current.rotation.y += dt * 0.012;
+    spin.current.scale.setScalar(1 + s.bass * 0.05 + s.hover * 0.035);
+
+    // Atmosphere breathes with the voice and brightens under the cursor.
+    atmo.uStrength.value = 1.1 + s.amp * 2.2 + s.hover * 0.7;
+    rim.uStrength.value = 0.45 + s.amp * 0.8 + s.hover * 0.35;
   });
 
   return (
     <group ref={tilt}>
-      <mesh ref={mesh}>
-        <icosahedronGeometry args={[1.15, 48]} />
-        <shaderMaterial vertexShader={vert} fragmentShader={frag} uniforms={uniforms} />
+      {/* 23.4° axial tilt; starts with India facing the viewer */}
+      <group rotation={[0, 0, THREE.MathUtils.degToRad(23.4)]}>
+        <group ref={spin} rotation={[0, Math.PI, 0]}>
+          <mesh material={surface}>
+            <sphereGeometry args={[R, 128, 128]} />
+          </mesh>
+          <mesh ref={cloudRef}>
+            <sphereGeometry args={[R * 1.012, 96, 96]} />
+            <meshPhongMaterial map={t.clouds} transparent opacity={0.8} depthWrite={false} />
+          </mesh>
+          {/* Thin haze on the visible edge */}
+          <mesh>
+            <sphereGeometry args={[R * 1.02, 96, 96]} />
+            <shaderMaterial vertexShader={atmoVert} fragmentShader={atmoFrag} uniforms={rim} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
+          </mesh>
+        </group>
+      </group>
+      {/* Outer glow, drawn from the inside so it wraps the planet */}
+      <mesh scale={1.14}>
+        <sphereGeometry args={[R, 96, 96]} />
+        <shaderMaterial vertexShader={atmoVert} fragmentShader={glowFrag} uniforms={atmo} side={THREE.BackSide} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
+      </mesh>
+      <Moon map={t.moon} />
+    </group>
+  );
+}
+
+const ORBIT = 2.35;
+
+function Moon({ map }: { map: THREE.Texture }) {
+  const pivot = useRef<THREE.Group>(null);
+  const body = useRef<THREE.Mesh>(null);
+  useFrame((_, dt) => {
+    if (pivot.current) pivot.current.rotation.y += dt * 0.18;
+    if (body.current) body.current.rotation.y += dt * 0.05;
+  });
+  return (
+    <group rotation={[THREE.MathUtils.degToRad(12), 0, THREE.MathUtils.degToRad(-8)]}>
+      <group ref={pivot}>
+        <mesh ref={body} position={[ORBIT, 0, 0]}>
+          <sphereGeometry args={[R * 0.24, 64, 64]} />
+          <meshPhongMaterial map={map} shininess={4} />
+        </mesh>
+      </group>
+      {/* Moon's orbit path */}
+      <mesh rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[ORBIT, 0.006, 8, 256]} />
+        <meshBasicMaterial color="#19e3c1" transparent opacity={0.28} depthWrite={false} fog={false} />
       </mesh>
     </group>
+  );
+}
+
+/** A faint outer orbit that swells with the voice. */
+function OuterRing() {
+  const ring = useRef<THREE.Mesh>(null);
+  useFrame((state, dt) => {
+    if (!ring.current) return;
+    const lv = readLevels().mid;
+    ring.current.rotation.z += dt * 0.05;
+    ring.current.rotation.x = Math.PI / 2.3 + Math.sin(state.clock.elapsedTime * 0.25) * 0.06;
+    ring.current.scale.setScalar(damp(ring.current.scale.x, 1 + lv * 0.3, 6, dt));
+  });
+  return (
+    <mesh ref={ring}>
+      <torusGeometry args={[2.95, 0.01, 10, 256]} />
+      <meshBasicMaterial color="#ff6b4a" transparent opacity={0.22} depthWrite={false} fog={false} />
+    </mesh>
   );
 }
 
@@ -164,25 +264,23 @@ function useDotTexture() {
   }, []);
 }
 
-function Particles({ count = 1400 }) {
+function Stars({ count = 1600 }) {
   const pts = useRef<THREE.Points>(null);
   const dot = useDotTexture();
-  // Stars live in a flat, wide disc *behind* the orb and only spin in the screen
-  // plane, so none of them ever flies past the camera or in and out of the fog.
+  // Stars live in a flat, wide disc *behind* the Earth and only spin in the
+  // screen plane, so none of them ever flies past the camera or pops in and out.
   const positions = useMemo(() => {
     const a = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       const r = Math.sqrt(Math.random()) * 18;
       const th = Math.random() * Math.PI * 2;
-      a.set([Math.cos(th) * r, Math.sin(th) * r, -2 - Math.random() * 10], i * 3);
+      a.set([Math.cos(th) * r, Math.sin(th) * r, -3 - Math.random() * 10], i * 3);
     }
     return a;
   }, [count]);
 
   useFrame((_, dt) => {
-    if (!pts.current) return;
-    const lv = readLevels().treble;
-    pts.current.rotation.z += dt * (0.008 + lv * 0.12);
+    if (pts.current) pts.current.rotation.z += dt * (0.006 + readLevels().treble * 0.1);
   });
 
   return (
@@ -190,41 +288,8 @@ function Particles({ count = 1400 }) {
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[positions, 3]} />
       </bufferGeometry>
-      <pointsMaterial
-        map={dot}
-        size={0.09}
-        color="#bff7ee"
-        transparent
-        opacity={0.5}
-        sizeAttenuation
-        depthWrite={false}
-        fog={false}
-      />
+      <pointsMaterial map={dot} size={0.085} color="#dff6ff" transparent opacity={0.55} sizeAttenuation depthWrite={false} fog={false} />
     </points>
-  );
-}
-
-function Rings() {
-  const g = useRef<THREE.Group>(null);
-  useFrame((state, dt) => {
-    if (!g.current) return;
-    const lv = readLevels().mid;
-    g.current.children.forEach((c, i) => {
-      c.rotation.z += dt * (0.08 + i * 0.04) * (i % 2 ? -1 : 1);
-      c.rotation.x = Math.PI / 2.4 + Math.sin(state.clock.elapsedTime * 0.3 + i) * 0.08;
-      c.scale.setScalar(damp(c.scale.x, 1 + lv * 0.25 * (i + 1), 6, dt));
-    });
-  });
-  return (
-    <group ref={g}>
-      {[2.0, 2.35, 2.75].map((r, i) => (
-        <mesh key={r}>
-          {/* Thicker tubes + MSAA below = steady lines instead of flickering hairlines */}
-          <torusGeometry args={[r, 0.012 + i * 0.002, 12, 256]} />
-          <meshBasicMaterial color={i === 1 ? "#ff6b4a" : "#19e3c1"} transparent opacity={0.42 - i * 0.09} depthWrite={false} fog={false} />
-        </mesh>
-      ))}
-    </group>
   );
 }
 
@@ -233,21 +298,23 @@ function Rig() {
   const { camera } = useThree();
   useFrame((_, dt) => {
     const on = ptr.inside && !reduceMotion();
-    camera.position.x = damp(camera.position.x, on ? ptr.x * 0.5 : 0, 2.5, dt);
-    camera.position.y = damp(camera.position.y, on ? ptr.y * 0.3 : 0, 2.5, dt);
+    camera.position.x = damp(camera.position.x, on ? ptr.x * 0.45 : 0, 2.5, dt);
+    camera.position.y = damp(camera.position.y, on ? ptr.y * 0.28 : 0, 2.5, dt);
     camera.lookAt(0, 0, 0);
   });
   return null;
 }
 
-/** Orb sits to the right on wide screens, above the content on phones. */
+/** Earth sits to the right on wide screens, above the content on phones. */
 function Stage() {
   const { size } = useThree();
   const wide = size.width / size.height > 1.1;
   return (
-    <group position={wide ? [2.0, 0.35, 0] : [0, 1.5, -1]} scale={wide ? 1 : 0.72}>
-      <Orb />
-      <Rings />
+    <group position={wide ? [2.0, 0.3, 0] : [0, 1.45, -1]} scale={wide ? 1 : 0.72}>
+      <Suspense fallback={null}>
+        <Earth />
+      </Suspense>
+      <OuterRing />
     </group>
   );
 }
@@ -257,21 +324,22 @@ export default function Scene() {
   return (
     <Canvas
       className="scene"
-      dpr={[1, 1.75]}
+      dpr={[1, 2]}
       camera={{ position: [0, 0, 6], fov: 45 }}
       gl={{ antialias: true, powerPreference: "high-performance" }}
     >
-      <color attach="background" args={["#05070d"]} />
-      <fog attach="fog" args={["#05070d", 7, 16]} />
+      <color attach="background" args={["#04060c"]} />
+      <ambientLight intensity={0.22} color="#9fb6ff" />
+      <directionalLight position={SUN.clone().multiplyScalar(10).toArray()} intensity={2.6} color="#fff6ea" />
       <Stage />
-      <Particles />
+      <Stars />
       <Rig />
       {/* multisampling={0}: MSAA render targets caused random fully-black frames
-          (the "flicker"). SMAA smooths edges instead, without that bug. */}
+          (the old "flicker"). SMAA smooths edges instead, without that bug. */}
       <EffectComposer multisampling={0}>
-        {/* Threshold above the stars' brightness so only the orb glows */}
-        <Bloom intensity={0.55} luminanceThreshold={0.62} luminanceSmoothing={0.2} mipmapBlur />
-        <Vignette eskil={false} offset={0.2} darkness={0.75} />
+        {/* High threshold: only the atmosphere glows, the planet stays crisp */}
+        <Bloom intensity={0.6} luminanceThreshold={0.85} luminanceSmoothing={0.15} mipmapBlur />
+        <Vignette eskil={false} offset={0.2} darkness={0.7} />
         <SMAA />
       </EffectComposer>
     </Canvas>

@@ -1,0 +1,4 @@
+Earth and Moon textures: from the three.js examples (MIT licence),
+derived from NASA imagery (Blue Marble / Earth at Night), which is public domain.
+https://github.com/mrdoob/three.js/tree/dev/examples/textures/planets
+https://visibleearth.nasa.gov/

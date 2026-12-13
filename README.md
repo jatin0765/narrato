@@ -65,7 +65,7 @@ Upar ki values pehli koshish hain, final nahi. Sarvam ke docs ke mutabik tempera
 | Natural delivery | Planned pauses, `[pause]` tags, Calm/Natural/Expressive aur Tight/Natural/Relaxed presets. |
 | Lambi script | Max 12,000 characters (lagbhag 14 minute). Sentence pe todi jaati hai aur ek seamless file mein judti hai. |
 | Studio export | MP3 192 kbps ya WAV 48 kHz lossless, dono engines ke liye. |
-| 3D UI | GLSL noise-shader orb, rings, particles aur bloom. Generate aur playback dono pe react karta hai. |
+| 3D UI | Asli jaisi Earth (din, raat ki city lights, baadal, atmosphere) aur ghoomta Chaand. Generate aur playback pe atmosphere chamakti hai, aur mouse pe Earth jhukti hai. |
 | Free rakhne ke liye limits | Har visitor ki daily character limit, har engine ka site-wide daily budget, aur tumhare liye owner code. |
 | Safe live link | Keys sirf server pe rehti hain. Optional access code aur rate limit hai. |
 | Chhoti suvidhayein | Draft auto-save, `+ Pause` button, Ctrl+Enter, sample scripts, session takes, cancel. |
@@ -179,7 +179,8 @@ app/
   api/usage/route.ts  Visitor ka aaj ka bacha hua quota
   api/voices/route.ts ElevenLabs account ki voices
 components/
-  Scene.tsx           3D orb, rings, particles, bloom
+  Scene.tsx           3D Earth, Moon, stars, glow
+  InfoBadge.tsx       Corner ka "i" button (Designed by Jatin Prakash)
   Studio.tsx          Script editor, controls, generate + mastering flow
   Player.tsx          Custom player + download
 lib/
@@ -233,5 +234,7 @@ lib/
 - ElevenLabs ka MP3 decode hoke dobara MP3 banta hai, jisse thodi quality jaati hai. Best quality ke liye WAV download karo, ya env mein `ELEVENLABS_OUTPUT_FORMAT=mp3_44100_192` rakho (Creator tier).
 - Agar `[pause]` sentence ke beech mein ho, to dono hisse alag bole jaate hain, isliye wahan tone thodi reset ho sakti hai. Pause sentence ke end pe rakhna best hai.
 - Ye app API se voice banwata hai, apna model train nahi karta.
+
+**Textures:** Earth aur Moon ki images three.js examples (MIT) se hain, jo NASA ki public-domain imagery se bani hain. Details `public/textures/CREDITS.txt` mein hain.
 
 **Ethics:** kisi asli insaan ki awaaz uski permission ke bina imitate mat karo. Public content mein bata do ki awaaz AI-generated hai.
